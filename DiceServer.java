@@ -101,6 +101,15 @@ public class DiceServer {
                 InputStream res = DiceServer.class.getResourceAsStream("/index.html");
                 if (res == null) { writeHttp(out, 500, "text/plain", "index.html missing".getBytes(StandardCharsets.UTF_8)); }
                 else writeHttp(out, 200, "text/html; charset=utf-8", res.readAllBytes());
+            } else if (method.equals("GET") && path.startsWith("/img/")) {
+                String name = path.substring(5);
+                InputStream res = (name.contains("..") || name.contains("/")) ? null
+                        : DiceServer.class.getResourceAsStream("/img/" + name);
+                if (res == null) { writeHttp(out, 404, "text/plain", "not found".getBytes(StandardCharsets.UTF_8)); }
+                else {
+                    String type = name.endsWith(".png") ? "image/png" : name.endsWith(".webp") ? "image/webp" : "application/octet-stream";
+                    writeHttpCached(out, type, res.readAllBytes());
+                }
             } else if (method.equals("POST") && path.startsWith("/api/")) {
                 byte[] body = readBody(in, headers);
                 String json = routeApi(path, new String(body, StandardCharsets.UTF_8));
@@ -157,6 +166,17 @@ public class DiceServer {
             prev = b;
         }
         return buf.toString(StandardCharsets.UTF_8);
+    }
+
+    static void writeHttpCached(OutputStream out, String type, byte[] body) throws IOException {
+        String head = "HTTP/1.1 200 OK\r\n"
+                + "Content-Type: " + type + "\r\n"
+                + "Content-Length: " + body.length + "\r\n"
+                + "Cache-Control: public, max-age=604800\r\n"
+                + "Connection: close\r\n\r\n";
+        out.write(head.getBytes(StandardCharsets.UTF_8));
+        out.write(body);
+        out.flush();
     }
 
     static void writeHttp(OutputStream out, int status, String type, byte[] body) throws IOException {
@@ -915,6 +935,7 @@ public class DiceServer {
         sb.append(",\"chests\":[");
         for (int i = 0; i < r.chests.size(); i++) { if (i > 0) sb.append(","); sb.append("{\"x\":").append(r.chests.get(i)[0]).append(",\"y\":").append(r.chests.get(i)[1]).append("}"); }
         sb.append("]");
+        sb.append(",\"youAre\":").append(me == r.p1 ? 1 : 2);
         sb.append(",\"me\":").append(playerJson(me, true, bothBlessed));
         sb.append(",\"opponent\":").append(op == null ? "null" : playerJson(op, false, bothBlessed));
         sb.append("}");

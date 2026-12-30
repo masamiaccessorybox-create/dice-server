@@ -39,6 +39,8 @@
   .bar i { display: block; height: 100%; background: #7fae4c; transition: width .4s; }
   .bar i.low { background: #c9452c; }
   .fbox .sc { font-size: 11px; color: #9a937e; margin-top: 4px; line-height: 1.6; }
+  .portrait { width: 46px; height: 46px; object-fit: contain; float: left; margin-right: 8px; image-rendering: pixelated; }
+  .cell img { width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; pointer-events: none; }
   .board {
     display: grid; grid-template-columns: repeat(8, 1fr); gap: 3px;
     background: #17171c; border: 1px solid #33302a; border-radius: 12px; padding: 8px;
@@ -79,7 +81,7 @@
 <body>
 <div class="wrap">
   <h1>ダイス勝負アリーナ</h1>
-  <p class="sub">オンライン試作v5 ― 最大盛り／人間種のみ／WebSocket</p>
+  <p class="sub">オンライン試作v6 ― 最大盛り／人間種のみ／WebSocket／本物の絵入り</p>
 
   <div id="lobby">
     <div class="card">
@@ -114,11 +116,13 @@
 
     <div class="fighters">
       <div class="fbox" id="myBox">
+        <img class="portrait" id="myPortrait" alt="">
         <div class="nm"><span id="myName"></span><b id="myHpText"></b></div>
         <div class="bar"><i id="myBar"></i></div>
         <div class="sc" id="myScore"></div>
       </div>
       <div class="fbox foe" id="opBox">
+        <img class="portrait" id="opPortrait" alt="">
         <div class="nm"><span id="opName">相手を待っています…</span><b id="opHpText"></b></div>
         <div class="bar"><i id="opBar"></i></div>
         <div class="sc" id="opScore"></div>
@@ -281,6 +285,8 @@ function connectWs() {
 function enterGame() {
   $('lobby').classList.add('hidden'); $('game').classList.remove('hidden');
   $('roomCode').textContent = session.code;
+  // 画像は先読みしておく（対戦中に読み込みで待たせない）
+  ['human.webp', 'warrior.webp', 'knight.webp', 'mage.webp', 'wizard.webp', 'chest.webp'].forEach(f => { const i = new Image(); i.src = '/img/' + f; });
   buildBoard(); startPolling(); connectWs();
 }
 async function refresh() {
@@ -293,6 +299,15 @@ async function refresh() {
 function buildBoard() {
   const b = $('board'); b.innerHTML = '';
   for (let i = 0; i < 40; i++) { const d = document.createElement('div'); d.className = 'cell'; b.appendChild(d); }
+}
+
+const PORTRAIT_LINES = { 1: ['human.webp', 'warrior.webp', 'knight.webp'], 2: ['human.webp', 'mage.webp', 'wizard.webp'] };
+function portraitUrl(side, stage) {
+  const line = PORTRAIT_LINES[side] || PORTRAIT_LINES[1];
+  return '/img/' + line[Math.min(Math.max(stage, 1), 3) - 1];
+}
+function cellImg(url, fallback) {
+  return '<img src="' + url + '" onerror="this.parentNode.textContent=\'' + fallback + '\'">';
 }
 
 function fighterText(p, isMe) {
@@ -312,7 +327,9 @@ function render(s) {
   $('myBar').style.width = (s.me.hp / s.me.maxHp * 100) + '%';
   $('myBar').className = s.me.hp <= 4 ? 'low' : '';
   $('myScore').innerHTML = fighterText(s.me, true);
+  $('myPortrait').src = portraitUrl(s.youAre, s.me.stage);
   if (s.opponent) {
+    $('opPortrait').src = portraitUrl(3 - s.youAre, s.opponent.stage);
     $('opName').textContent = s.opponent.name.replace('プレイヤー', 'P');
     $('opHpText').textContent = 'HP ' + s.opponent.hp;
     $('opBar').style.width = (s.opponent.hp / s.opponent.maxHp * 100) + '%';
@@ -321,12 +338,14 @@ function render(s) {
   }
   const cells = $('board').children;
   for (let i = 0; i < 40; i++) { cells[i].className = 'cell'; cells[i].textContent = ''; }
-  (s.chests || []).forEach(c => { const cell = cells[c.y * 8 + c.x]; cell.className = 'cell chest'; cell.textContent = '宝箱'; });
-  cells[s.me.y * 8 + s.me.x].className = 'cell me';
-  cells[s.me.y * 8 + s.me.x].textContent = '自';
+  (s.chests || []).forEach(c => { const cell = cells[c.y * 8 + c.x]; cell.className = 'cell chest'; cell.innerHTML = cellImg('/img/chest.webp', '宝箱'); });
+  const myCell = cells[s.me.y * 8 + s.me.x];
+  myCell.className = 'cell me';
+  myCell.innerHTML = cellImg(portraitUrl(s.youAre, s.me.stage), '自');
   if (s.opponent) {
-    cells[s.opponent.y * 8 + s.opponent.x].className = 'cell foe';
-    cells[s.opponent.y * 8 + s.opponent.x].textContent = '敵';
+    const opCell = cells[s.opponent.y * 8 + s.opponent.x];
+    opCell.className = 'cell foe';
+    opCell.innerHTML = cellImg(portraitUrl(3 - s.youAre, s.opponent.stage), '敵');
   }
   const phaseMap = {
     waiting: '相手の参加を待っています…',
