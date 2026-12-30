@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>ダイス勝負アリーナ（試作v2）</title>
+<title>ダイス勝負アリーナ（試作v4・WebSocket）</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
@@ -72,7 +72,7 @@
 <body>
 <div class="wrap">
   <h1>ダイス勝負アリーナ</h1>
-  <p class="sub">オンライン試作v2 ― 盤面8×5／移動か攻撃を同時選択／先に2ラウンド</p>
+  <p class="sub">オンライン試作v4 ― WebSocket版／盤面8×5／移動か攻撃を同時選択／先に2ラウンド</p>
 
   <div id="lobby">
     <div class="card">
@@ -95,6 +95,7 @@
       <p class="small" style="margin:0">部屋コード</p>
       <div class="code" id="roomCode"></div>
       <p class="status" id="phaseText"></p>
+      <p class="small" id="connText" style="margin-top:2px"></p>
     </div>
 
     <div class="fighters">
@@ -134,6 +135,9 @@
 const $ = id => document.getElementById(id);
 let session = null;
 let pollTimer = null;
+let ws = null;
+let wsAlive = false;
+let reconnectTimer = null;
 const saved = localStorage.getItem('dice2-session');
 if (saved) { try { session = JSON.parse(saved); } catch (e) {} }
 
@@ -166,6 +170,7 @@ $('btnJoin').onclick = async () => {
 
 async function doAction(act) {
   setCmds(false);
+  if (wsAlive && ws) { ws.send(JSON.stringify({ type: 'action', action: act })); return; }
   const r = await api('/api/room/action', { ...session, action: act });
   if (r.ok) render(r); else { $('gameErr').textContent = r.error || ''; setCmds(true); }
 }
@@ -173,20 +178,54 @@ document.querySelectorAll('.dpad button').forEach(b => b.onclick = () => doActio
 $('btnAttack').onclick = () => doAction('attack');
 
 $('btnNext').onclick = async () => {
+  if (wsAlive && ws) { ws.send(JSON.stringify({ type: 'next' })); $('btnNext').disabled = true; return; }
   const r = await api('/api/room/next', session);
   if (r.ok) render(r); else $('gameErr').textContent = r.error || '';
 };
 $('btnLeave').onclick = async () => {
-  if (session) { try { await api('/api/room/leave', session); } catch (e) {} }
-  session = null; saveSession(); clearInterval(pollTimer);
+  if (session) {
+    if (wsAlive && ws) { try { ws.send(JSON.stringify({ type: 'leave' })); } catch (e) {} }
+    else { try { await api('/api/room/leave', session); } catch (e) {} }
+  }
+  session = null; saveSession(); stopPolling(); clearTimeout(reconnectTimer);
+  if (ws) { try { ws.close(); } catch (e) {} ws = null; wsAlive = false; }
   $('game').classList.add('hidden'); $('lobby').classList.remove('hidden');
 };
+
+function startPolling() {
+  stopPolling();
+  $('connText').textContent = '接続：ポーリング中（1秒ごと）';
+  refresh();
+  pollTimer = setInterval(refresh, 1000);
+}
+function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } }
+
+function connectWs() {
+  if (!session) return;
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  try { ws = new WebSocket(proto + '//' + location.host + '/ws'); }
+  catch (e) { startPolling(); return; }
+  ws.onopen = () => { ws.send(JSON.stringify({ type: 'auth', code: session.code, token: session.token })); };
+  ws.onmessage = ev => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'state') {
+      if (!wsAlive) { wsAlive = true; stopPolling(); $('connText').textContent = '接続：WebSocket（即時）'; }
+      render(msg.state);
+    } else if (msg.type === 'error') {
+      $('gameErr').textContent = msg.error || '';
+    }
+  };
+  ws.onclose = () => {
+    wsAlive = false;
+    if (session) { startPolling(); clearTimeout(reconnectTimer); reconnectTimer = setTimeout(connectWs, 3000); }
+  };
+  ws.onerror = () => { try { ws.close(); } catch (e) {} };
+}
 
 function enterGame() {
   $('lobby').classList.add('hidden'); $('game').classList.remove('hidden');
   $('roomCode').textContent = session.code;
-  buildBoard(); refresh();
-  clearInterval(pollTimer); pollTimer = setInterval(refresh, 1000);
+  buildBoard(); startPolling(); connectWs();
 }
 async function refresh() {
   if (!session) return;

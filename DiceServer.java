@@ -1,24 +1,28 @@
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
-
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArraySet;
 
 /**
- * オンライン対戦試作 v2「ダイス勝負アリーナ」。
- * 8×5 の盤面で、両プレイヤーが同時に「移動（上下左右）」か「攻撃ダイス」を選び、
- * サーバーが同時解決する。攻撃は射程2以内なら命中し、出目がそのままダメージ。
- * HPが0になったらラウンド終了、先に2ラウンド取った方が勝ち。
- * 選んだ行動は両方そろうまで相手に見えない。出目と判定はすべてサーバー側。
- * 外部ライブラリなし（JDK標準のみ）。
+ * オンライン対戦試作 v4「ダイス勝負アリーナ」。
+ * v3までのゲームルール（8×5盤面・同時選択・HP12・先に2ラウンド・クイックマッチ）はそのままに、
+ * 通信を WebSocket 化した版。相手が行動した瞬間に画面へプッシュされる。
+ * 外部ライブラリなし：単一ポートで HTTP と WebSocket を受ける小さなソケットサーバーを
+ * 自前で実装している（RFC 6455 のハンドシェイクとフレーム処理を含む）。
+ * REST API はフォールバックとして残してある（WSが切れたらクライアントがポーリングに戻る）。
  */
 public class DiceServer {
 
@@ -54,57 +58,285 @@ public class DiceServer {
     static final Map<String, Room> rooms = new HashMap<>();
     static final SecureRandom random = new SecureRandom();
 
+    // ---------- 起動と接続処理 ----------
+
     public static void main(String[] args) throws IOException {
         int port = Integer.parseInt(System.getenv().getOrDefault("PORT", "8080"));
-        HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
-        server.createContext("/", DiceServer::handle);
-        server.setExecutor(Executors.newCachedThreadPool());
-        server.start();
-        System.out.println("DiceServer v2 listening on port " + port);
-    }
-
-    static void handle(HttpExchange ex) throws IOException {
-        try {
-            String path = ex.getRequestURI().getPath();
-            if (path.equals("/") || path.equals("/index.html")) serveIndex(ex);
-            else if (path.startsWith("/api/")) handleApi(ex, path);
-            else send(ex, 404, "text/plain", "not found");
-        } catch (Exception e) {
-            e.printStackTrace();
-            send(ex, 500, "text/plain", "server error: " + e.getMessage());
+        startHeartbeat();
+        try (ServerSocket server = new ServerSocket(port)) {
+            System.out.println("DiceServer v4 (WebSocket) listening on port " + port);
+            while (true) {
+                Socket s = server.accept();
+                Thread t = new Thread(() -> handleConnection(s));
+                t.setDaemon(true);
+                t.start();
+            }
         }
     }
 
-    static void serveIndex(HttpExchange ex) throws IOException {
-        InputStream in = DiceServer.class.getResourceAsStream("/index.html");
-        if (in == null) { send(ex, 500, "text/plain", "index.html missing"); return; }
-        byte[] body = in.readAllBytes();
-        ex.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
-        ex.sendResponseHeaders(200, body.length);
-        try (OutputStream os = ex.getResponseBody()) { os.write(body); }
+    static void handleConnection(Socket socket) {
+        try {
+            socket.setSoTimeout(30_000);
+            BufferedInputStream in = new BufferedInputStream(socket.getInputStream());
+            OutputStream out = socket.getOutputStream();
+            String head = readHead(in);
+            if (head == null) { socket.close(); return; }
+            String[] lines = head.split("\r\n");
+            String[] req = lines[0].split(" ");
+            if (req.length < 2) { socket.close(); return; }
+            String method = req[0], path = req[1];
+            Map<String, String> headers = new HashMap<>();
+            for (int i = 1; i < lines.length; i++) {
+                int c = lines[i].indexOf(':');
+                if (c > 0) headers.put(lines[i].substring(0, c).trim().toLowerCase(), lines[i].substring(c + 1).trim());
+            }
+            if ("websocket".equalsIgnoreCase(headers.getOrDefault("upgrade", ""))) {
+                handleWebSocket(socket, in, out, headers);
+                return;
+            }
+            if (method.equals("GET") && (path.equals("/") || path.startsWith("/index.html"))) {
+                InputStream res = DiceServer.class.getResourceAsStream("/index.html");
+                if (res == null) { writeHttp(out, 500, "text/plain", "index.html missing".getBytes(StandardCharsets.UTF_8)); }
+                else writeHttp(out, 200, "text/html; charset=utf-8", res.readAllBytes());
+            } else if (method.equals("POST") && path.startsWith("/api/")) {
+                byte[] body = readBody(in, headers);
+                String json = routeApi(path, new String(body, StandardCharsets.UTF_8));
+                writeHttp(out, 200, "application/json; charset=utf-8", json.getBytes(StandardCharsets.UTF_8));
+            } else {
+                writeHttp(out, 404, "text/plain", "not found".getBytes(StandardCharsets.UTF_8));
+            }
+            socket.close();
+        } catch (Exception e) {
+            try { socket.close(); } catch (IOException ignored) {}
+        }
     }
 
-    static void handleApi(HttpExchange ex, String path) throws IOException {
-        String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+    static String readHead(InputStream in) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        int matched = 0; // \r\n\r\n のマッチ長
+        int b;
+        while ((b = in.read()) != -1) {
+            buf.write(b);
+            if ((matched == 0 || matched == 2) && b == '\r') matched++;
+            else if ((matched == 1 || matched == 3) && b == '\n') { matched++; if (matched == 4) break; }
+            else matched = (b == '\r') ? 1 : 0;
+            if (buf.size() > 65536) return null;
+        }
+        if (buf.size() == 0) return null;
+        return buf.toString(StandardCharsets.UTF_8);
+    }
+
+    static byte[] readBody(InputStream in, Map<String, String> headers) throws IOException {
+        String te = headers.getOrDefault("transfer-encoding", "");
+        if (te.toLowerCase().contains("chunked")) {
+            ByteArrayOutputStream buf = new ByteArrayOutputStream();
+            while (true) {
+                String sizeLine = readLine(in);
+                int size = Integer.parseInt(sizeLine.trim().split(";")[0], 16);
+                if (size == 0) { readLine(in); break; }
+                byte[] chunk = in.readNBytes(size);
+                buf.write(chunk);
+                readLine(in); // 末尾の CRLF
+            }
+            return buf.toByteArray();
+        }
+        int len = Integer.parseInt(headers.getOrDefault("content-length", "0"));
+        if (len <= 0) return new byte[0];
+        return in.readNBytes(len);
+    }
+
+    static String readLine(InputStream in) throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        int b, prev = -1;
+        while ((b = in.read()) != -1) {
+            if (prev == '\r' && b == '\n') break;
+            if (prev >= 0) buf.write(prev);
+            prev = b;
+        }
+        return buf.toString(StandardCharsets.UTF_8);
+    }
+
+    static void writeHttp(OutputStream out, int status, String type, byte[] body) throws IOException {
+        String reason = status == 200 ? "OK" : status == 404 ? "Not Found" : "Error";
+        String head = "HTTP/1.1 " + status + " " + reason + "\r\n"
+                + "Content-Type: " + type + "\r\n"
+                + "Content-Length: " + body.length + "\r\n"
+                + "Access-Control-Allow-Origin: *\r\n"
+                + "Connection: close\r\n\r\n";
+        out.write(head.getBytes(StandardCharsets.UTF_8));
+        out.write(body);
+        out.flush();
+    }
+
+    static String routeApi(String path, String body) {
         Map<String, String> q = parseFlatJson(body);
         String json;
+        String broadcastCode = null;
         synchronized (rooms) {
             cleanup();
             switch (path) {
                 case "/api/room/create": json = createRoom(); break;
-                case "/api/room/join":   json = joinRoom(q.get("code")); break;
-                case "/api/match/quick": json = quickMatch(); break;
-                case "/api/room/leave":  json = leave(q.get("code"), q.get("token")); break;
+                case "/api/room/join":   json = joinRoom(q.get("code")); broadcastCode = q.get("code"); break;
+                case "/api/match/quick": json = quickMatch(); broadcastCode = parseFlatJson(json).get("code"); break;
+                case "/api/room/leave":  json = leave(q.get("code"), q.get("token")); broadcastCode = q.get("code"); break;
                 case "/api/room/state":  json = state(q.get("code"), q.get("token")); break;
-                case "/api/room/action": json = action(q.get("code"), q.get("token"), q.get("action")); break;
-                case "/api/room/next":   json = next(q.get("code"), q.get("token")); break;
+                case "/api/room/action": json = action(q.get("code"), q.get("token"), q.get("action")); broadcastCode = q.get("code"); break;
+                case "/api/room/next":   json = next(q.get("code"), q.get("token")); broadcastCode = q.get("code"); break;
                 default: json = err("unknown api");
             }
         }
-        send(ex, 200, "application/json; charset=utf-8", json);
+        if (broadcastCode != null) broadcast(broadcastCode);
+        return json;
     }
 
-    // ---------- ゲームロジック ----------
+    // ---------- WebSocket ----------
+
+    static class Session {
+        Socket socket;
+        OutputStream out;
+        String code;
+        String token;
+        final Object lock = new Object();
+        volatile boolean open = true;
+    }
+
+    static final Map<String, Set<Session>> sessionsByRoom = new ConcurrentHashMap<>();
+
+    static void handleWebSocket(Socket socket, BufferedInputStream in, OutputStream out, Map<String, String> headers) throws Exception {
+        String key = headers.get("sec-websocket-key");
+        if (key == null) { socket.close(); return; }
+        String accept = Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-1")
+                .digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").getBytes(StandardCharsets.UTF_8)));
+        String resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                + "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+        out.write(resp.getBytes(StandardCharsets.UTF_8));
+        out.flush();
+        socket.setSoTimeout(0); // WSは長寿命接続
+
+        Session s = new Session();
+        s.socket = socket; s.out = out;
+        try {
+            ByteArrayOutputStream frag = null;
+            while (s.open) {
+                int b0 = in.read();
+                if (b0 == -1) break;
+                int b1 = in.read();
+                if (b1 == -1) break;
+                boolean fin = (b0 & 0x80) != 0;
+                int opcode = b0 & 0x0F;
+                boolean masked = (b1 & 0x80) != 0;
+                long len = b1 & 0x7F;
+                if (len == 126) len = ((long) in.read() << 8) | in.read();
+                else if (len == 127) { len = 0; for (int i = 0; i < 8; i++) len = (len << 8) | in.read(); }
+                if (len > 1_000_000) break;
+                byte[] mask = masked ? in.readNBytes(4) : null;
+                byte[] payload = in.readNBytes((int) len);
+                if (masked) for (int i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4];
+
+                if (opcode == 8) break;                       // close
+                else if (opcode == 9) { sendFrame(s, 10, payload); } // ping -> pong
+                else if (opcode == 10) { /* pong は無視 */ }
+                else if (opcode == 1 || opcode == 0) {
+                    if (frag == null) frag = new ByteArrayOutputStream();
+                    frag.write(payload);
+                    if (fin) {
+                        String text = frag.toString(StandardCharsets.UTF_8);
+                        frag = null;
+                        onWsMessage(s, text);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            s.open = false;
+            if (s.code != null) {
+                Set<Session> set = sessionsByRoom.get(s.code);
+                if (set != null) set.remove(s);
+            }
+            try { socket.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    static void onWsMessage(Session s, String text) {
+        Map<String, String> m = parseFlatJson(text);
+        String type = m.get("type");
+        if (type == null) return;
+        if (type.equals("auth")) {
+            String code = m.get("code"), token = m.get("token");
+            Room r = findRoom(code);
+            if (r == null || findPlayer(r, token) == null) {
+                sendText(s, "{\"type\":\"error\",\"error\":\"部屋に入れませんでした\"}");
+                s.open = false;
+                return;
+            }
+            s.code = r.code; s.token = token;
+            sessionsByRoom.computeIfAbsent(r.code, k -> new CopyOnWriteArraySet<>()).add(s);
+            pushState(s);
+        } else if (type.equals("action") && s.code != null) {
+            synchronized (rooms) { action(s.code, s.token, m.get("action")); }
+            broadcast(s.code);
+        } else if (type.equals("next") && s.code != null) {
+            synchronized (rooms) { next(s.code, s.token); }
+            broadcast(s.code);
+        } else if (type.equals("leave") && s.code != null) {
+            synchronized (rooms) { leave(s.code, s.token); }
+            broadcast(s.code);
+            s.open = false;
+        }
+    }
+
+    static void pushState(Session s) {
+        if (s.code == null || s.token == null) return;
+        String st;
+        synchronized (rooms) { st = state(s.code, s.token); }
+        sendText(s, "{\"type\":\"state\",\"state\":" + st + "}");
+    }
+
+    static void broadcast(String code) {
+        if (code == null) return;
+        Set<Session> set = sessionsByRoom.get(code.toUpperCase());
+        if (set == null) return;
+        for (Session s : set) if (s.open) pushState(s);
+    }
+
+    static void sendText(Session s, String text) {
+        try { sendFrame(s, 1, text.getBytes(StandardCharsets.UTF_8)); }
+        catch (IOException e) { s.open = false; }
+    }
+
+    static void sendFrame(Session s, int opcode, byte[] payload) throws IOException {
+        synchronized (s.lock) {
+            ByteArrayOutputStream head = new ByteArrayOutputStream();
+            head.write(0x80 | opcode);
+            if (payload.length < 126) head.write(payload.length);
+            else if (payload.length < 65536) { head.write(126); head.write(payload.length >> 8); head.write(payload.length); }
+            else { head.write(127); for (int i = 7; i >= 0; i--) head.write((int) (payload.length >> (8 * i)) & 0xFF); }
+            s.out.write(head.toByteArray());
+            s.out.write(payload);
+            s.out.flush();
+        }
+    }
+
+    static void startHeartbeat() {
+        Thread t = new Thread(() -> {
+            while (true) {
+                try {
+                    Thread.sleep(25_000);
+                    for (Set<Session> set : sessionsByRoom.values()) {
+                        for (Session s : set) {
+                            if (!s.open) continue;
+                            try { sendFrame(s, 9, new byte[0]); }
+                            catch (IOException e) { s.open = false; try { s.socket.close(); } catch (IOException ignored) {} }
+                        }
+                    }
+                } catch (InterruptedException ignored) { return; }
+            }
+        });
+        t.setDaemon(true);
+        t.start();
+    }
+
+    // ---------- ゲームロジック（v3から変更なし） ----------
 
     static String createRoom() {
         String code;
@@ -127,7 +359,6 @@ public class DiceServer {
             }
         }
         String created = createRoom();
-        // createRoom の結果からコードを取り出して quick フラグを立てる
         Room r = rooms.get(parseFlatJson(created).get("code"));
         if (r != null) r.quick = true;
         return created;
@@ -175,7 +406,6 @@ public class DiceServer {
 
     static void resolve(Room r) {
         StringBuilder log = new StringBuilder();
-        // 1) 移動を同時解決
         int[] d1 = destOf(r.p1, r.p2);
         int[] d2 = destOf(r.p2, r.p1);
         boolean swap = d1[0] == r.p2.x && d1[1] == r.p2.y && d2[0] == r.p1.x && d2[1] == r.p1.y;
@@ -188,10 +418,8 @@ public class DiceServer {
         } else {
             log.append("動きがぶつかって、どちらもその場に残った。");
         }
-        // 2) 攻撃を解決（移動後の位置で判定）
         resolveAttack(r, r.p1, r.p2, log);
         resolveAttack(r, r.p2, r.p1, log);
-        // 3) 勝敗
         boolean ko1 = r.p1.hp <= 0, ko2 = r.p2.hp <= 0;
         if (ko1 && ko2) {
             log.append("相打ち！このラウンドは引き分け。");
@@ -217,7 +445,7 @@ public class DiceServer {
             else if (d.equals("down")) ny++;
             else if (d.equals("left")) nx--;
             else if (d.equals("right")) nx++;
-            if (nx < 0 || nx >= W || ny < 0 || ny >= H) { nx = me.x; ny = me.y; } // 盤外には出ない
+            if (nx < 0 || nx >= W || ny < 0 || ny >= H) { nx = me.x; ny = me.y; }
         }
         return new int[]{nx, ny};
     }
@@ -349,13 +577,5 @@ public class DiceServer {
             if (kv.length == 2) map.put(kv[0].trim().replace("\"", ""), kv[1].trim().replace("\"", ""));
         }
         return map;
-    }
-
-    static void send(HttpExchange ex, int status, String type, String body) throws IOException {
-        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
-        ex.getResponseHeaders().set("Content-Type", type);
-        ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
-        ex.sendResponseHeaders(status, bytes.length);
-        try (OutputStream os = ex.getResponseBody()) { os.write(bytes); }
     }
 }
