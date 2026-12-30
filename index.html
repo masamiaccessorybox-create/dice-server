@@ -76,7 +76,11 @@
 
   <div id="lobby">
     <div class="card">
-      <button id="btnCreate">部屋を作る</button>
+      <button id="btnQuick">すぐ対戦（クイックマッチ）</button>
+      <p class="small">ボタンを押すと、待っている相手と自動でマッチします。<br>相手がいなければ、そのまま待機して次の人を待ちます。</p>
+    </div>
+    <div class="card">
+      <button id="btnCreate" class="ghost">部屋を作る（コード対戦）</button>
       <p class="small">部屋を作ると6文字のコードが出ます。相手に伝えてください。</p>
     </div>
     <div class="card">
@@ -142,6 +146,11 @@ function saveSession() {
   else localStorage.removeItem('dice2-session');
 }
 
+$('btnQuick').onclick = async () => {
+  const r = await api('/api/match/quick');
+  if (!r.ok) { $('lobbyErr').textContent = r.error || '失敗しました'; return; }
+  session = { code: r.code, token: r.token, name: r.name }; saveSession(); enterGame();
+};
 $('btnCreate').onclick = async () => {
   const r = await api('/api/room/create');
   if (!r.ok) { $('lobbyErr').textContent = r.error || '失敗しました'; return; }
@@ -167,7 +176,8 @@ $('btnNext').onclick = async () => {
   const r = await api('/api/room/next', session);
   if (r.ok) render(r); else $('gameErr').textContent = r.error || '';
 };
-$('btnLeave').onclick = () => {
+$('btnLeave').onclick = async () => {
+  if (session) { try { await api('/api/room/leave', session); } catch (e) {} }
   session = null; saveSession(); clearInterval(pollTimer);
   $('game').classList.add('hidden'); $('lobby').classList.remove('hidden');
 };

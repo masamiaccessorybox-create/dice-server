@@ -44,6 +44,7 @@ public class DiceServer {
         Player p1, p2;
         int round = 1;
         int turn = 1;
+        boolean quick = false;    // クイックマッチ用の部屋か
         String phase = "waiting"; // waiting / choosing / revealed / roundEnd / finished
         String log = "";
         String winner = "";
@@ -92,6 +93,8 @@ public class DiceServer {
             switch (path) {
                 case "/api/room/create": json = createRoom(); break;
                 case "/api/room/join":   json = joinRoom(q.get("code")); break;
+                case "/api/match/quick": json = quickMatch(); break;
+                case "/api/room/leave":  json = leave(q.get("code"), q.get("token")); break;
                 case "/api/room/state":  json = state(q.get("code"), q.get("token")); break;
                 case "/api/room/action": json = action(q.get("code"), q.get("token"), q.get("action")); break;
                 case "/api/room/next":   json = next(q.get("code"), q.get("token")); break;
@@ -112,6 +115,31 @@ public class DiceServer {
         rooms.put(code, r);
         resetPositions(r);
         return "{\"ok\":true,\"code\":\"" + code + "\",\"token\":\"" + r.p1.token + "\",\"name\":\"" + r.p1.name + "\"}";
+    }
+
+    /** クイックマッチ：待機中の部屋があれば入り、なければ自分が待機する。 */
+    static String quickMatch() {
+        long now = System.currentTimeMillis();
+        for (Room r : rooms.values()) {
+            // 最終アクセスが15秒以内の部屋だけを「本当に待っている人」とみなす
+            if (r.quick && r.p2 == null && now - r.lastTouched < 15_000) {
+                return joinRoom(r.code);
+            }
+        }
+        String created = createRoom();
+        // createRoom の結果からコードを取り出して quick フラグを立てる
+        Room r = rooms.get(parseFlatJson(created).get("code"));
+        if (r != null) r.quick = true;
+        return created;
+    }
+
+    /** 待機中の部屋から抜ける（部屋を消す）。対戦中の部屋はTTLで消える。 */
+    static String leave(String code, String token) {
+        Room r = findRoom(code);
+        if (r == null) return "{\"ok\":true}";
+        Player me = findPlayer(r, token);
+        if (me != null && r.phase.equals("waiting")) rooms.remove(r.code);
+        return "{\"ok\":true}";
     }
 
     static String joinRoom(String code) {
