@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ダイス勝負アリーナ（試作v2）</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, "Hiragino Sans", sans-serif;
+    background: #0d0d10; color: #e8e2d0; min-height: 100vh;
+    padding: 16px 12px 36px; -webkit-tap-highlight-color: transparent;
+    user-select: none; -webkit-user-select: none;
+  }
+  .wrap { max-width: 440px; margin: 0 auto; }
+  h1 { font-size: 19px; text-align: center; color: #d4af37; letter-spacing: .08em; }
+  .sub { text-align: center; font-size: 12px; color: #9a937e; margin: 4px 0 14px; }
+  .card { background: #17171c; border: 1px solid #33302a; border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+  button {
+    display: block; width: 100%; padding: 14px; border: none; border-radius: 10px;
+    background: #d4af37; color: #141310; font-size: 16px; font-weight: 700; cursor: pointer;
+  }
+  button:disabled { background: #3a382f; color: #8a8574; }
+  button.ghost { background: transparent; border: 1px solid #4a463c; color: #cfc9b4; font-weight: 400; }
+  input {
+    width: 100%; padding: 13px; border-radius: 10px; border: 1px solid #4a463c;
+    background: #0d0d10; color: #fff; font-size: 18px; text-align: center;
+    letter-spacing: .3em; text-transform: uppercase; margin-bottom: 10px;
+  }
+  .code { font-size: 26px; text-align: center; letter-spacing: .35em; color: #d4af37; font-weight: 700; }
+  .status { text-align: center; font-size: 14px; min-height: 20px; margin-top: 6px; }
+  /* ステータス（HPバー） */
+  .fighters { display: flex; gap: 10px; margin-bottom: 10px; }
+  .fbox { flex: 1; background: #101014; border: 1px solid #2c2a24; border-radius: 10px; padding: 8px 10px; }
+  .fbox .nm { font-size: 13px; display: flex; justify-content: space-between; }
+  .fbox .nm b { color: #d4af37; }
+  .fbox.foe .nm b { color: #e07a6a; }
+  .bar { height: 10px; background: #26241e; border-radius: 5px; margin-top: 6px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: #7fae4c; transition: width .4s; }
+  .bar i.low { background: #c9452c; }
+  .fbox .sc { font-size: 11px; color: #9a937e; margin-top: 4px; }
+  /* 盤面 */
+  .board {
+    display: grid; grid-template-columns: repeat(8, 1fr); gap: 3px;
+    background: #17171c; border: 1px solid #33302a; border-radius: 12px; padding: 8px;
+  }
+  .cell {
+    aspect-ratio: 1; background: #23211c; border-radius: 6px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 15px; font-weight: 700; color: #141310;
+  }
+  .cell.me { background: #d4af37; }
+  .cell.foe { background: #c9452c; color: #fff; }
+  .log {
+    background: #101014; border: 1px solid #2c2a24; border-radius: 10px;
+    padding: 10px 12px; font-size: 13px; line-height: 1.7; min-height: 44px; margin: 10px 0;
+  }
+  /* コマンド */
+  .cmds { display: flex; gap: 10px; align-items: stretch; }
+  .dpad { display: grid; grid-template-columns: repeat(3, 52px); grid-template-rows: repeat(3, 44px); gap: 4px; }
+  .dpad button { padding: 0; font-size: 17px; background: #26241e; color: #e8e2d0; border: 1px solid #4a463c; }
+  .dpad button:disabled { opacity: .35; }
+  .dpad .empty { visibility: hidden; }
+  .atk { flex: 1; }
+  .atk button { height: 100%; font-size: 17px; }
+  .hidden { display: none !important; }
+  .small { font-size: 12px; color: #9a937e; text-align: center; margin-top: 10px; line-height: 1.7; }
+  .err { color: #e07a6a; text-align: center; font-size: 13px; min-height: 18px; margin-top: 8px; }
+  .result { text-align: center; font-size: 17px; font-weight: 700; color: #d4af37; margin: 6px 0 2px; min-height: 22px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>ダイス勝負アリーナ</h1>
+  <p class="sub">オンライン試作v2 ― 盤面8×5／移動か攻撃を同時選択／先に2ラウンド</p>
+
+  <div id="lobby">
+    <div class="card">
+      <button id="btnCreate">部屋を作る</button>
+      <p class="small">部屋を作ると6文字のコードが出ます。相手に伝えてください。</p>
+    </div>
+    <div class="card">
+      <input id="joinCode" placeholder="コード" maxlength="6" autocomplete="off">
+      <button id="btnJoin" class="ghost">コードで参加する</button>
+      <p class="err" id="lobbyErr"></p>
+    </div>
+  </div>
+
+  <div id="game" class="hidden">
+    <div class="card" style="padding:10px 14px">
+      <p class="small" style="margin:0">部屋コード</p>
+      <div class="code" id="roomCode"></div>
+      <p class="status" id="phaseText"></p>
+    </div>
+
+    <div class="fighters">
+      <div class="fbox" id="myBox">
+        <div class="nm"><span id="myName"></span><b id="myHpText"></b></div>
+        <div class="bar"><i id="myBar"></i></div>
+        <div class="sc" id="myScore"></div>
+      </div>
+      <div class="fbox foe" id="opBox">
+        <div class="nm"><span id="opName">相手を待っています…</span><b id="opHpText"></b></div>
+        <div class="bar"><i id="opBar"></i></div>
+        <div class="sc" id="opScore"></div>
+      </div>
+    </div>
+
+    <div class="board" id="board"></div>
+
+    <div class="log" id="logText">対戦開始を待っています…</div>
+    <p class="result" id="resultText"></p>
+
+    <div class="cmds" id="cmdArea">
+      <div class="dpad">
+        <span class="empty"></span><button data-act="move:up">↑</button><span class="empty"></span>
+        <button data-act="move:left">←</button><span class="empty"></span><button data-act="move:right">→</button>
+        <span class="empty"></span><button data-act="move:down">↓</button><span class="empty"></span>
+      </div>
+      <div class="atk"><button id="btnAttack">攻撃ダイス</button></div>
+    </div>
+    <button id="btnNext" class="hidden">次のターンへ</button>
+    <button id="btnLeave" class="ghost" style="margin-top:12px">部屋を出る</button>
+    <p class="err" id="gameErr"></p>
+    <p class="small">攻撃は距離2以内で命中、出目がそのままダメージ（HP12）。<br>選んだ行動は、両方そろうまで相手に見えません。</p>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let session = null;
+let pollTimer = null;
+const saved = localStorage.getItem('dice2-session');
+if (saved) { try { session = JSON.parse(saved); } catch (e) {} }
+
+async function api(path, payload) {
+  const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload || {}) });
+  return res.json();
+}
+function saveSession() {
+  if (session) localStorage.setItem('dice2-session', JSON.stringify(session));
+  else localStorage.removeItem('dice2-session');
+}
+
+$('btnCreate').onclick = async () => {
+  const r = await api('/api/room/create');
+  if (!r.ok) { $('lobbyErr').textContent = r.error || '失敗しました'; return; }
+  session = { code: r.code, token: r.token, name: r.name }; saveSession(); enterGame();
+};
+$('btnJoin').onclick = async () => {
+  const code = $('joinCode').value.trim().toUpperCase();
+  if (code.length !== 6) { $('lobbyErr').textContent = '6文字のコードを入れてください'; return; }
+  const r = await api('/api/room/join', { code });
+  if (!r.ok) { $('lobbyErr').textContent = r.error || '参加できませんでした'; return; }
+  session = { code: r.code, token: r.token, name: r.name }; saveSession(); enterGame();
+};
+
+async function doAction(act) {
+  setCmds(false);
+  const r = await api('/api/room/action', { ...session, action: act });
+  if (r.ok) render(r); else { $('gameErr').textContent = r.error || ''; setCmds(true); }
+}
+document.querySelectorAll('.dpad button').forEach(b => b.onclick = () => doAction(b.dataset.act));
+$('btnAttack').onclick = () => doAction('attack');
+
+$('btnNext').onclick = async () => {
+  const r = await api('/api/room/next', session);
+  if (r.ok) render(r); else $('gameErr').textContent = r.error || '';
+};
+$('btnLeave').onclick = () => {
+  session = null; saveSession(); clearInterval(pollTimer);
+  $('game').classList.add('hidden'); $('lobby').classList.remove('hidden');
+};
+
+function enterGame() {
+  $('lobby').classList.add('hidden'); $('game').classList.remove('hidden');
+  $('roomCode').textContent = session.code;
+  buildBoard(); refresh();
+  clearInterval(pollTimer); pollTimer = setInterval(refresh, 1000);
+}
+async function refresh() {
+  if (!session) return;
+  const r = await api('/api/room/state', session);
+  if (!r.ok) { if (r.error && r.error.includes('見つかりません')) $('btnLeave').click(); return; }
+  render(r);
+}
+
+function buildBoard() {
+  const b = $('board'); b.innerHTML = '';
+  for (let i = 0; i < 40; i++) { const d = document.createElement('div'); d.className = 'cell'; b.appendChild(d); }
+}
+function setCmds(enabled) {
+  document.querySelectorAll('.dpad button').forEach(b => b.disabled = !enabled);
+  $('btnAttack').disabled = !enabled;
+}
+
+function render(s) {
+  // ステータス
+  $('myName').textContent = s.me.name.replace('プレイヤー', 'P') + '（あなた）';
+  $('myHpText').textContent = 'HP ' + s.me.hp;
+  $('myBar').style.width = (s.me.hp / s.maxHp * 100) + '%';
+  $('myBar').className = s.me.hp <= 4 ? 'low' : '';
+  $('myScore').textContent = 'ラウンド勝利 ' + s.me.score;
+  if (s.opponent) {
+    $('opName').textContent = s.opponent.name.replace('プレイヤー', 'P');
+    $('opHpText').textContent = 'HP ' + s.opponent.hp;
+    $('opBar').style.width = (s.opponent.hp / s.maxHp * 100) + '%';
+    $('opBar').className = s.opponent.hp <= 4 ? 'low' : '';
+    $('opScore').textContent = 'ラウンド勝利 ' + s.opponent.score;
+  }
+  // 盤面
+  const cells = $('board').children;
+  for (let i = 0; i < 40; i++) { cells[i].className = 'cell'; cells[i].textContent = ''; }
+  cells[s.me.y * 8 + s.me.x].className = 'cell me';
+  cells[s.me.y * 8 + s.me.x].textContent = '自';
+  if (s.opponent) {
+    cells[s.opponent.y * 8 + s.opponent.x].className = 'cell foe';
+    cells[s.opponent.y * 8 + s.opponent.x].textContent = '敵';
+  }
+  // フェーズ表示
+  const phaseMap = {
+    waiting: '相手の参加を待っています…',
+    choosing: s.me.acted ? '相手の選択を待っています…' : '移動か攻撃を選んでください',
+    revealed: '結果確認中',
+    roundEnd: 'ラウンド終了',
+    finished: '対戦終了'
+  };
+  $('phaseText').textContent = 'ラウンド' + s.round + ' ターン' + s.turn + ' ― ' + (phaseMap[s.phase] || '');
+  if (s.log) $('logText').textContent = s.log;
+  $('resultText').textContent = s.phase === 'finished' ? ('勝者： ' + s.winner) : '';
+
+  const canAct = s.phase === 'choosing' && !s.me.acted;
+  $('cmdArea').classList.toggle('hidden', s.phase !== 'choosing');
+  if (s.phase === 'choosing') setCmds(canAct);
+  const showNext = ['revealed', 'roundEnd', 'finished'].includes(s.phase);
+  $('btnNext').classList.toggle('hidden', !showNext);
+  $('btnNext').textContent =
+    s.phase === 'finished' ? 'もう一度対戦する' :
+    s.phase === 'roundEnd' ? '次のラウンドへ' : '次のターンへ';
+  $('btnNext').disabled = s.me.wantsNext;
+}
+
+if (session) enterGame();
+</script>
+</body>
+</html>
