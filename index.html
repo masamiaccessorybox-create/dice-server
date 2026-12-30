@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>ダイス勝負アリーナ（試作v4・WebSocket）</title>
+<title>ダイス勝負アリーナ（試作v5・最大盛り）</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
@@ -22,14 +22,14 @@
   }
   button:disabled { background: #3a382f; color: #8a8574; }
   button.ghost { background: transparent; border: 1px solid #4a463c; color: #cfc9b4; font-weight: 400; }
-  input {
+  input[type=text] {
     width: 100%; padding: 13px; border-radius: 10px; border: 1px solid #4a463c;
     background: #0d0d10; color: #fff; font-size: 18px; text-align: center;
     letter-spacing: .3em; text-transform: uppercase; margin-bottom: 10px;
   }
+  label.feat { display: inline-block; font-size: 13px; margin: 3px 8px 3px 0; }
   .code { font-size: 26px; text-align: center; letter-spacing: .35em; color: #d4af37; font-weight: 700; }
   .status { text-align: center; font-size: 14px; min-height: 20px; margin-top: 6px; }
-  /* ステータス（HPバー） */
   .fighters { display: flex; gap: 10px; margin-bottom: 10px; }
   .fbox { flex: 1; background: #101014; border: 1px solid #2c2a24; border-radius: 10px; padding: 8px 10px; }
   .fbox .nm { font-size: 13px; display: flex; justify-content: space-between; }
@@ -38,8 +38,7 @@
   .bar { height: 10px; background: #26241e; border-radius: 5px; margin-top: 6px; overflow: hidden; }
   .bar i { display: block; height: 100%; background: #7fae4c; transition: width .4s; }
   .bar i.low { background: #c9452c; }
-  .fbox .sc { font-size: 11px; color: #9a937e; margin-top: 4px; }
-  /* 盤面 */
+  .fbox .sc { font-size: 11px; color: #9a937e; margin-top: 4px; line-height: 1.6; }
   .board {
     display: grid; grid-template-columns: repeat(8, 1fr); gap: 3px;
     background: #17171c; border: 1px solid #33302a; border-radius: 12px; padding: 8px;
@@ -47,44 +46,59 @@
   .cell {
     aspect-ratio: 1; background: #23211c; border-radius: 6px;
     display: flex; align-items: center; justify-content: center;
-    font-size: 15px; font-weight: 700; color: #141310;
+    font-size: 14px; font-weight: 700; color: #141310;
   }
   .cell.me { background: #d4af37; }
   .cell.foe { background: #c9452c; color: #fff; }
+  .cell.chest { background: #4a3a14; color: #ffd75e; font-size: 12px; }
   .log {
     background: #101014; border: 1px solid #2c2a24; border-radius: 10px;
     padding: 10px 12px; font-size: 13px; line-height: 1.7; min-height: 44px; margin: 10px 0;
   }
-  /* コマンド */
   .cmds { display: flex; gap: 10px; align-items: stretch; }
   .dpad { display: grid; grid-template-columns: repeat(3, 52px); grid-template-rows: repeat(3, 44px); gap: 4px; }
   .dpad button { padding: 0; font-size: 17px; background: #26241e; color: #e8e2d0; border: 1px solid #4a463c; }
   .dpad button:disabled { opacity: .35; }
   .dpad .empty { visibility: hidden; }
-  .atk { flex: 1; }
-  .atk button { height: 100%; font-size: 17px; }
+  .side { flex: 1; display: flex; flex-direction: column; gap: 6px; }
+  .side button { padding: 10px; font-size: 13px; background: #26241e; color: #e8e2d0; border: 1px solid #4a463c; }
+  .side button.on { background: #d4af37; color: #141310; }
+  .skills { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+  .skills button { text-align: left; padding: 11px 12px; font-size: 14px; background: #26241e; color: #e8e2d0; border: 1px solid #4a463c; }
+  .skills button small { display: block; font-size: 11px; color: #9a937e; font-weight: 400; margin-top: 2px; }
+  .pickgrid { display: flex; flex-direction: column; gap: 8px; }
+  .pickgrid button { text-align: left; padding: 12px; font-size: 15px; }
+  .pickgrid button small { display: block; font-size: 12px; font-weight: 400; margin-top: 2px; }
   .hidden { display: none !important; }
   .small { font-size: 12px; color: #9a937e; text-align: center; margin-top: 10px; line-height: 1.7; }
   .err { color: #e07a6a; text-align: center; font-size: 13px; min-height: 18px; margin-top: 8px; }
   .result { text-align: center; font-size: 17px; font-weight: 700; color: #d4af37; margin: 6px 0 2px; min-height: 22px; }
+  h3.pick { font-size: 15px; color: #d4af37; margin-bottom: 10px; text-align: center; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>ダイス勝負アリーナ</h1>
-  <p class="sub">オンライン試作v4 ― WebSocket版／盤面8×5／移動か攻撃を同時選択／先に2ラウンド</p>
+  <p class="sub">オンライン試作v5 ― 最大盛り／人間種のみ／WebSocket</p>
 
   <div id="lobby">
     <div class="card">
       <button id="btnQuick">すぐ対戦（クイックマッチ）</button>
-      <p class="small">ボタンを押すと、待っている相手と自動でマッチします。<br>相手がいなければ、そのまま待機して次の人を待ちます。</p>
+      <p class="small">待っている相手と自動でマッチします（全部入り設定）。</p>
     </div>
     <div class="card">
-      <button id="btnCreate" class="ghost">部屋を作る（コード対戦）</button>
-      <p class="small">部屋を作ると6文字のコードが出ます。相手に伝えてください。</p>
+      <p class="small" style="margin:0 0 8px">部屋を作る（コード対戦）― システムのON/OFF</p>
+      <div style="text-align:center">
+        <label class="feat"><input type="checkbox" id="fBlessing" checked> 祝福</label>
+        <label class="feat"><input type="checkbox" id="fChest" checked> 宝箱ジェム</label>
+        <label class="feat"><input type="checkbox" id="fSkills" checked> スキル</label>
+        <label class="feat"><input type="checkbox" id="fEvolution" checked> 進化</label>
+        <label class="feat"><input type="checkbox" id="fCommands" checked> 特殊コマンド</label>
+      </div>
+      <button id="btnCreate" class="ghost" style="margin-top:8px">部屋を作る</button>
     </div>
     <div class="card">
-      <input id="joinCode" placeholder="コード" maxlength="6" autocomplete="off">
+      <input type="text" id="joinCode" placeholder="コード" maxlength="6" autocomplete="off">
       <button id="btnJoin" class="ghost">コードで参加する</button>
       <p class="err" id="lobbyErr"></p>
     </div>
@@ -112,22 +126,38 @@
     </div>
 
     <div class="board" id="board"></div>
-
     <div class="log" id="logText">対戦開始を待っています…</div>
     <p class="result" id="resultText"></p>
 
-    <div class="cmds" id="cmdArea">
-      <div class="dpad">
-        <span class="empty"></span><button data-act="move:up">↑</button><span class="empty"></span>
-        <button data-act="move:left">←</button><span class="empty"></span><button data-act="move:right">→</button>
-        <span class="empty"></span><button data-act="move:down">↓</button><span class="empty"></span>
-      </div>
-      <div class="atk"><button id="btnAttack">攻撃ダイス</button></div>
+    <div class="card hidden" id="blessingArea">
+      <h3 class="pick">祝福を選んでください</h3>
+      <div class="pickgrid" id="blessingGrid"></div>
     </div>
-    <button id="btnNext" class="hidden">次のターンへ</button>
+
+    <div class="card hidden" id="pickArea">
+      <h3 class="pick" id="pickTitle">スキルを選んでください</h3>
+      <div class="pickgrid" id="pickGrid"></div>
+    </div>
+
+    <div id="cmdArea">
+      <div class="skills" id="skillArea"></div>
+      <div class="cmds">
+        <div class="dpad">
+          <span class="empty"></span><button data-dir="up">↑</button><span class="empty"></span>
+          <button data-dir="left">←</button><span class="empty"></span><button data-dir="right">→</button>
+          <span class="empty"></span><button data-dir="down">↓</button><span class="empty"></span>
+        </div>
+        <div class="side">
+          <button id="btnDashMode">ダッシュ：OFF</button>
+          <button id="btnCounter">カウンター</button>
+          <button id="btnReflect">反射</button>
+        </div>
+      </div>
+    </div>
+    <button id="btnNext" class="hidden" style="margin-top:10px">次のターンへ</button>
     <button id="btnLeave" class="ghost" style="margin-top:12px">部屋を出る</button>
     <p class="err" id="gameErr"></p>
-    <p class="small">攻撃は距離2以内で命中、出目がそのままダメージ（HP12）。<br>選んだ行動は、両方そろうまで相手に見えません。</p>
+    <p class="small">選んだ行動は両方そろうまで相手に見えません。出目はサーバーが振ります。<br>宝箱のマスに止まると確保でき、ラウンド終了時に開封されます。</p>
   </div>
 </div>
 
@@ -138,8 +168,20 @@ let pollTimer = null;
 let ws = null;
 let wsAlive = false;
 let reconnectTimer = null;
+let dashMode = false;
+let lastState = null;
 const saved = localStorage.getItem('dice2-session');
 if (saved) { try { session = JSON.parse(saved); } catch (e) {} }
+
+const BLESSING_INFO = [
+  ['none', '祝福なし', '寄せも反動もなし'],
+  ['small', '小目の加護', '1と2が出やすい'],
+  ['mid', '中目の加護', '3と4が出やすい'],
+  ['big', '大出目の加護', '5と6が出やすい'],
+  ['pair', 'ゾロ目の加護', '2個ダイスでゾロ目が出やすい'],
+  ['even', '偶数の加護', '偶数が出やすい'],
+  ['odd', '奇数の加護', '奇数が出やすい']
+];
 
 async function api(path, payload) {
   const res = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload || {}) });
@@ -149,6 +191,10 @@ function saveSession() {
   if (session) localStorage.setItem('dice2-session', JSON.stringify(session));
   else localStorage.removeItem('dice2-session');
 }
+function sendAction(act) {
+  if (wsAlive && ws) { ws.send(JSON.stringify({ type: 'action', action: act })); return; }
+  api('/api/room/action', { ...session, action: act }).then(r => { if (r.ok) render(r); else $('gameErr').textContent = r.error || ''; });
+}
 
 $('btnQuick').onclick = async () => {
   const r = await api('/api/match/quick');
@@ -156,7 +202,13 @@ $('btnQuick').onclick = async () => {
   session = { code: r.code, token: r.token, name: r.name }; saveSession(); enterGame();
 };
 $('btnCreate').onclick = async () => {
-  const r = await api('/api/room/create');
+  const feats = [];
+  if ($('fBlessing').checked) feats.push('blessing');
+  if ($('fChest').checked) feats.push('chest');
+  if ($('fSkills').checked) feats.push('skills');
+  if ($('fEvolution').checked) feats.push('evolution');
+  if ($('fCommands').checked) feats.push('commands');
+  const r = await api('/api/room/create', { features: feats.join(',') });
   if (!r.ok) { $('lobbyErr').textContent = r.error || '失敗しました'; return; }
   session = { code: r.code, token: r.token, name: r.name }; saveSession(); enterGame();
 };
@@ -168,14 +220,18 @@ $('btnJoin').onclick = async () => {
   session = { code: r.code, token: r.token, name: r.name }; saveSession(); enterGame();
 };
 
-async function doAction(act) {
-  setCmds(false);
-  if (wsAlive && ws) { ws.send(JSON.stringify({ type: 'action', action: act })); return; }
-  const r = await api('/api/room/action', { ...session, action: act });
-  if (r.ok) render(r); else { $('gameErr').textContent = r.error || ''; setCmds(true); }
+document.querySelectorAll('.dpad button').forEach(b => b.onclick = () => {
+  const act = (dashMode ? 'dash:' : 'move:') + b.dataset.dir;
+  dashMode = false; updateDashBtn();
+  sendAction(act);
+});
+$('btnDashMode').onclick = () => { dashMode = !dashMode; updateDashBtn(); };
+function updateDashBtn() {
+  $('btnDashMode').textContent = 'ダッシュ：' + (dashMode ? 'ON（次の移動が2マス）' : 'OFF');
+  $('btnDashMode').className = dashMode ? 'on' : '';
 }
-document.querySelectorAll('.dpad button').forEach(b => b.onclick = () => doAction(b.dataset.act));
-$('btnAttack').onclick = () => doAction('attack');
+$('btnCounter').onclick = () => sendAction('counter');
+$('btnReflect').onclick = () => sendAction('reflect');
 
 $('btnNext').onclick = async () => {
   if (wsAlive && ws) { ws.send(JSON.stringify({ type: 'next' })); $('btnNext').disabled = true; return; }
@@ -238,49 +294,102 @@ function buildBoard() {
   const b = $('board'); b.innerHTML = '';
   for (let i = 0; i < 40; i++) { const d = document.createElement('div'); d.className = 'cell'; b.appendChild(d); }
 }
-function setCmds(enabled) {
-  document.querySelectorAll('.dpad button').forEach(b => b.disabled = !enabled);
-  $('btnAttack').disabled = !enabled;
+
+function fighterText(p, isMe) {
+  let t = 'ラウンド勝利 ' + p.score + '／進化段階' + p.stage;
+  if (p.blessingName) t += '<br>' + p.blessingName;
+  else if (isMe) t += '';
+  if (p.gems && p.gems.length) t += '<br>ジェム：' + p.gems.join('、');
+  if (p.secured) t += '<br>宝箱確保×' + p.secured;
+  if (p.skills) t += '<br>スキル：' + p.skills.map(s => s.name).join('、');
+  return t;
 }
 
 function render(s) {
-  // ステータス
+  lastState = s;
   $('myName').textContent = s.me.name.replace('プレイヤー', 'P') + '（あなた）';
   $('myHpText').textContent = 'HP ' + s.me.hp;
-  $('myBar').style.width = (s.me.hp / s.maxHp * 100) + '%';
+  $('myBar').style.width = (s.me.hp / s.me.maxHp * 100) + '%';
   $('myBar').className = s.me.hp <= 4 ? 'low' : '';
-  $('myScore').textContent = 'ラウンド勝利 ' + s.me.score;
+  $('myScore').innerHTML = fighterText(s.me, true);
   if (s.opponent) {
     $('opName').textContent = s.opponent.name.replace('プレイヤー', 'P');
     $('opHpText').textContent = 'HP ' + s.opponent.hp;
-    $('opBar').style.width = (s.opponent.hp / s.maxHp * 100) + '%';
+    $('opBar').style.width = (s.opponent.hp / s.opponent.maxHp * 100) + '%';
     $('opBar').className = s.opponent.hp <= 4 ? 'low' : '';
-    $('opScore').textContent = 'ラウンド勝利 ' + s.opponent.score;
+    $('opScore').innerHTML = fighterText(s.opponent, false);
   }
-  // 盤面
   const cells = $('board').children;
   for (let i = 0; i < 40; i++) { cells[i].className = 'cell'; cells[i].textContent = ''; }
+  (s.chests || []).forEach(c => { const cell = cells[c.y * 8 + c.x]; cell.className = 'cell chest'; cell.textContent = '宝箱'; });
   cells[s.me.y * 8 + s.me.x].className = 'cell me';
   cells[s.me.y * 8 + s.me.x].textContent = '自';
   if (s.opponent) {
     cells[s.opponent.y * 8 + s.opponent.x].className = 'cell foe';
     cells[s.opponent.y * 8 + s.opponent.x].textContent = '敵';
   }
-  // フェーズ表示
   const phaseMap = {
     waiting: '相手の参加を待っています…',
-    choosing: s.me.acted ? '相手の選択を待っています…' : '移動か攻撃を選んでください',
+    blessing: s.me.blessing ? '相手の祝福選択を待っています…' : '祝福を選んでください',
+    pick: (s.me.offers && s.me.offers.length) ? 'スキルを選んでください' : '相手のスキル選択を待っています…',
+    choosing: s.me.acted ? '相手の選択を待っています…' : '行動を選んでください',
     revealed: '結果確認中',
     roundEnd: 'ラウンド終了',
+    reward: (s.me.offers && s.me.offers.length) ? '勝利報酬のスキルを選んでください' : '相手が勝利報酬を選んでいます…',
     finished: '対戦終了'
   };
   $('phaseText').textContent = 'ラウンド' + s.round + ' ターン' + s.turn + ' ― ' + (phaseMap[s.phase] || '');
   if (s.log) $('logText').textContent = s.log;
   $('resultText').textContent = s.phase === 'finished' ? ('勝者： ' + s.winner) : '';
 
-  const canAct = s.phase === 'choosing' && !s.me.acted;
-  $('cmdArea').classList.toggle('hidden', s.phase !== 'choosing');
-  if (s.phase === 'choosing') setCmds(canAct);
+  // 祝福選択
+  const showBlessing = s.phase === 'blessing' && !s.me.blessing;
+  $('blessingArea').classList.toggle('hidden', !showBlessing);
+  if (showBlessing) {
+    const g = $('blessingGrid'); g.innerHTML = '';
+    BLESSING_INFO.forEach(([id, name, desc]) => {
+      const b = document.createElement('button');
+      b.className = 'ghost'; b.style.color = '#e8e2d0';
+      b.innerHTML = name + '<small>' + desc + '（寄せが外れた攻撃は-10%）</small>';
+      b.onclick = () => sendAction('bless:' + id);
+      g.appendChild(b);
+    });
+  }
+  // スキルピック（開始時／勝利報酬）
+  const showPick = (s.phase === 'pick' || s.phase === 'reward') && s.me.offers && s.me.offers.length > 0;
+  $('pickArea').classList.toggle('hidden', !showPick);
+  if (showPick) {
+    $('pickTitle').textContent = s.phase === 'reward' ? '勝利報酬：スキルを1つ選んでください'
+      : (s.me.pickStep === 0 ? '進化スキルを1つ選んでください' : '通常スキルを1つ選んでください');
+    const g = $('pickGrid'); g.innerHTML = '';
+    s.me.offers.forEach(o => {
+      const b = document.createElement('button');
+      b.innerHTML = o.name + '<small>' + o.desc + '</small>';
+      b.onclick = () => sendAction('pick:' + o.id);
+      g.appendChild(b);
+    });
+  }
+  // コマンド
+  const inBattle = s.phase === 'choosing';
+  $('cmdArea').classList.toggle('hidden', !inBattle);
+  if (inBattle) {
+    const canAct = !s.me.acted;
+    const sa = $('skillArea'); sa.innerHTML = '';
+    (s.me.skills || []).forEach(sk => {
+      const b = document.createElement('button');
+      b.innerHTML = sk.name + (sk.cdLeft > 0 ? '（あと' + sk.cdLeft + 'ターン）' : '') + '<small>' + sk.desc + '</small>';
+      b.disabled = !canAct || sk.cdLeft > 0;
+      b.onclick = () => sendAction('skill:' + sk.id);
+      sa.appendChild(b);
+    });
+    document.querySelectorAll('.dpad button').forEach(b => b.disabled = !canAct);
+    $('btnDashMode').disabled = !canAct || !s.features.commands || s.me.dashCd > 0;
+    $('btnDashMode').textContent = s.me.dashCd > 0 ? 'ダッシュ（あと' + s.me.dashCd + '）' : ('ダッシュ：' + (dashMode ? 'ON（次の移動が2マス）' : 'OFF'));
+    $('btnCounter').disabled = !canAct || !s.features.commands || s.me.counterCd > 0;
+    $('btnCounter').textContent = s.me.counterCd > 0 ? 'カウンター（あと' + s.me.counterCd + '）' : 'カウンター';
+    $('btnReflect').disabled = !canAct || !s.features.commands || s.me.reflectCd > 0;
+    $('btnReflect').textContent = s.me.reflectCd > 0 ? '反射（あと' + s.me.reflectCd + '）' : '反射';
+  }
   const showNext = ['revealed', 'roundEnd', 'finished'].includes(s.phase);
   $('btnNext').classList.toggle('hidden', !showNext);
   $('btnNext').textContent =
